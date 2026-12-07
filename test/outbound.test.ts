@@ -436,6 +436,87 @@ describe("/close", () => {
 		expect(issue.state).toBe("open");
 		expect([...issue.labels]).toEqual(["via-email", "needs-reply"]);
 	});
+
+	it("emails the given comment first, then closes the thread", async () => {
+		const app = makeApp({ LABEL_ANSWER_OWED: "answer-owed" });
+		await thread(app);
+		const draft = app.github.userComment(1, "an-assistant", "Thanks, this is fixed now.");
+		const id = await comment(app, 1, `/close https://github.com/example-org/example-repo/issues/1#issuecomment-${draft}`);
+
+		expect(app.mailer.sent).toHaveLength(1);
+		expect(app.mailer.last().text.startsWith("Thanks, this is fixed now.")).toBe(true);
+		expect((await app.store.getOutbound(draft))?.status).toBe("done");
+		expect(app.github.comments.get(id)!.reactions).toEqual(["rocket", "+1"]);
+
+		const issue = app.github.issue(1);
+		expect(issue.state).toBe("closed");
+		expect(issue.reason).toBe("completed");
+		expect([...issue.labels]).toEqual(["via-email"]);
+		expect((await app.store.getThread(1))?.spam).toBe(false);
+	});
+
+	it("closes without sending again a comment that was already sent", async () => {
+		const app = makeApp();
+		await thread(app);
+		const draft = app.github.userComment(1, "an-assistant", "The answer.");
+		await comment(app, 1, `/send ${draft}`);
+		const id = await comment(app, 1, `/close ${draft}`);
+
+		expect(app.mailer.sent).toHaveLength(1);
+		expect(app.github.comments.get(id)!.reactions).toEqual(["+1"]);
+		expect(app.github.issue(1).state).toBe("closed");
+	});
+
+	it("sends once and closes when the job is delivered twice", async () => {
+		const app = makeApp();
+		await thread(app);
+		const draft = app.github.userComment(1, "an-assistant", "The answer.");
+		const id = await comment(app, 1, `/close ${draft}`);
+		app.outbound.push({ type: "comment", issue: 1, commentId: id, origin: "https://worker.example.com" });
+		await drainOutbound(app);
+
+		expect(app.mailer.sent).toHaveLength(1);
+		expect(app.github.issue(1).state).toBe("closed");
+	});
+
+	it("closes once a temporary failure of the email service is over", async () => {
+		const app = makeApp();
+		await thread(app);
+		app.mailer.failNext(new MailError("E_RATE_LIMIT_EXCEEDED", true));
+		const draft = app.github.userComment(1, "an-assistant", "The answer.");
+		await comment(app, 1, `/close ${draft}`);
+
+		expect(app.mailer.sent).toHaveLength(1);
+		expect(app.github.issue(1).state).toBe("closed");
+	});
+
+	it("keeps the thread open when the email is refused", async () => {
+		const app = makeApp({ LABEL_ANSWER_OWED: "answer-owed" });
+		await thread(app);
+		app.mailer.failNext(new MailError("E_RECIPIENT_SUPPRESSED", false));
+		const draft = app.github.userComment(1, "an-assistant", "The answer.");
+		const id = await comment(app, 1, `/close ${draft}`);
+
+		expect(app.github.comments.get(id)!.reactions).toEqual(["confused"]);
+		expect(app.github.issue(1).state).toBe("open");
+		expect([...app.github.issue(1).labels]).toEqual(["via-email", "needs-reply", "answer-owed"]);
+	});
+
+	it("keeps the thread open when the comment can't be sent", async () => {
+		const app = makeApp();
+		await thread(app);
+		await receive(app, { messageId: "reply@example.org", inReplyTo: "root@example.org", text: "A mirrored reply." });
+		const mirrored = app.github.commentsOf(1)[0]!.id;
+		const empty = app.github.userComment(1, "an-assistant", "/reply");
+
+		for (const reference of ["999999", String(mirrored), String(empty), "not-a-reference"]) {
+			const id = await comment(app, 1, `/close ${reference}`);
+			expect(app.github.comments.get(id)!.reactions).toEqual(["confused"]);
+		}
+
+		expect(app.mailer.sent).toHaveLength(0);
+		expect(app.github.issue(1).state).toBe("open");
+	});
 });
 
 describe("/bounty", () => {

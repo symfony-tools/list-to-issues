@@ -125,22 +125,32 @@ async function send(command: GitHubComment, sourceId: number, markdown: string, 
 	return ACK;
 }
 
-async function sendExisting(command: GitHubComment, args: string, thread: Thread, attempts: number, app: App): Promise<JobResult> {
-	const targetId = parseCommentReference(args);
+// The comment that "/send" or "/close" points to, or why it can't be sent.
+async function findDraft(command: GitHubComment, reference: string, app: App): Promise<{ id: number; text: string } | string> {
+	const targetId = parseCommentReference(reference);
 	if (null === targetId) {
-		return refuse(command, "give the URL or the id of the comment to send.", app);
+		return "give the URL or the id of the comment to send.";
 	}
 	const target = await app.github.getComment(targetId);
 	if (null === target || target.issueNumber !== command.issueNumber) {
-		return refuse(command, "that comment is not on this issue.", app);
+		return "that comment is not on this issue.";
 	}
 	if (target.body.includes("<!-- list-to-issues:") || (await app.store.isMirroredComment(targetId))) {
-		return refuse(command, "that comment is a mirrored email.", app);
+		return "that comment is a mirrored email.";
 	}
 	// A draft may itself start with a command line: it isn't part of the email
 	const draft = parseCommand(target.body, app.cfg.commandPrefix);
 
-	return send(command, targetId, null === draft ? target.body : draft.rest, true, thread, attempts, app);
+	return { id: targetId, text: null === draft ? target.body : draft.rest };
+}
+
+async function sendExisting(command: GitHubComment, args: string, thread: Thread, attempts: number, app: App): Promise<JobResult> {
+	const draft = await findDraft(command, args, app);
+	if ("string" === typeof draft) {
+		return refuse(command, draft, app);
+	}
+
+	return send(command, draft.id, draft.text, true, thread, attempts, app);
 }
 
 // Sends the configured acknowledgment, as the first answer of a thread.
@@ -239,8 +249,22 @@ async function answerBounty(command: GitHubComment, rest: string, thread: Thread
 }
 
 // Ends a thread that needs nothing more: closed, and no label says that somebody waits.
-// Unlike with "/spam", its later messages are still mirrored.
-async function closeThread(command: GitHubComment, thread: Thread, app: App): Promise<JobResult> {
+// Unlike with "/spam", its later messages are still mirrored. Given a comment, it emails it
+// first like "/send", unless it was already sent, and only closes once the email left.
+async function closeThread(command: GitHubComment, args: string, thread: Thread, attempts: number, app: App): Promise<JobResult> {
+	if ("" !== args) {
+		const draft = await findDraft(command, args, app);
+		if ("string" === typeof draft) {
+			return refuse(command, draft, app);
+		}
+		if ("done" !== (await app.store.getOutbound(draft.id))?.status) {
+			const result = await send(command, draft.id, draft.text, true, thread, attempts, app);
+			if ("done" !== (await app.store.getOutbound(draft.id))?.status) {
+				return result;
+			}
+		}
+	}
+
 	await app.store.setClosed(thread.issueNumber, app.now().toISOString());
 	await clearReportLabels(thread.issueNumber, app);
 	await app.github.setIssueState(thread.issueNumber, "closed", "completed");
@@ -304,7 +328,9 @@ export async function processOutbound(job: OutboundJob, attempts: number, app: A
 		case "attachments":
 			return listAttachments(comment, job, thread, app);
 		case "close":
-			return closeThread(comment, thread, app);
+			return "" !== command.args && thread.spam
+				? refuse(comment, "this thread is flagged as spam.", app)
+				: closeThread(comment, command.args, thread, attempts, app);
 		case "spam":
 			return markSpam(comment, thread, app);
 	}
