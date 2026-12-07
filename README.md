@@ -85,7 +85,7 @@ real permission of the commenter. Anybody else gets a 👎 and nothing happens.
 | `/ack` | Emails the configured acknowledgment, as the first answer of a thread. Text below the command is added after it. |
 | `/reporter <address>[, <address>...]` | Changes who receives the emails of the thread. The first address is the reporter, the others are copied. |
 | `/attachments` | Answers with download links for the raw messages and the attachments that aren't shown. |
-| `/close` | Closes the issue and removes the labels that say somebody waits. The later messages of the thread are still mirrored. |
+| `/close [<comment URL or id>]` | Closes the issue and removes the labels that say somebody waits. Given a comment, it first emails it like `/send`, and closes once the email is sent. The later messages of the thread are still mirrored. |
 | `/spam` | Closes the issue as not planned, labels it, and ignores the later messages of the thread. |
 | `/bounty` | Emails the configured answer to a request for a bug bounty, then closes the issue like `/close`. Text below the command is added after it. |
 
@@ -97,6 +97,9 @@ every comment of a permitted person to be emailed.
 
 `/send` exists for teams where a person drafts a reply as a plain comment, and somebody else
 sends the draft. A comment is sent once. A second `/send` of the same comment is refused.
+When the draft is the final answer, `/close <comment URL or id>` sends it and closes the issue
+in one step. It skips the email when the comment was already sent, and leaves the issue open
+when the email can't be sent.
 
 `/ack` sends the text of `ACK_TEMPLATE`, for example to say that the message was received and to
 ask the questions that every reporter gets. It only works while nothing was sent in the thread.
